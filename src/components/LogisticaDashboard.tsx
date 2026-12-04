@@ -740,6 +740,7 @@ export default function LogisticaDashboard() {
         .from("logistica_inversa")
         .select("*")
         .order("linea_fecha_entrega", { ascending: false })
+        .order("id", { ascending: true })
         .range(from, to);
 
       console.log("[logistica-inversa] supabase page:", {
@@ -1042,6 +1043,7 @@ export default function LogisticaDashboard() {
             .from("logistica_inversa")
             .select("*")
             .order("linea_fecha_entrega", { ascending: false })
+            .order("id", { ascending: true })
             .range(from, to);
 
           if (error) {
