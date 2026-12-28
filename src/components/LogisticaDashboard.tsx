@@ -81,6 +81,7 @@ export type LogisticaInversaRow = {
   certificado_at: string | null;
   vendido_chatarrero_at: string | null;
   tipo_ot?: string | null;
+  estado_ot?: string | null;
 };
 
 export type LogisticaInversaPendienteRow = {
@@ -148,6 +149,13 @@ const TIPO_OT_FILTRO_OPCIONES = [
 ] as const;
 
 type TipoOtFiltro = (typeof TIPO_OT_FILTRO_OPCIONES)[number]["value"];
+
+type EstadoOtFiltro =
+  | ""
+  | "ABIERTO"
+  | "FACTURADO"
+  | "ANULADO"
+  | "sin_estado";
 
 const OT_STATUS_LABELS: Record<string, string> = {
   WAITING_FOR_ASSIGNMENT: "Espera asignación",
@@ -238,13 +246,22 @@ type HistorialInversaFilters = {
   estados: GestionEstadoFiltro[];
   estadoRepuesto: string[];
   tipoOt: TipoOtFiltro;
+  estadoOt: EstadoOtFiltro;
   desde: string;
   hasta: string;
 };
 
 function filterHistorialInversa(
   items: LogisticaInversaRow[],
-  { texto, estados, estadoRepuesto, tipoOt, desde, hasta }: HistorialInversaFilters
+  {
+    texto,
+    estados,
+    estadoRepuesto,
+    tipoOt,
+    estadoOt,
+    desde,
+    hasta,
+  }: HistorialInversaFilters
 ): LogisticaInversaRow[] {
   const textQuery = normalize(texto);
   const estadoRepuestoNorm = new Set(
@@ -291,6 +308,12 @@ function filterHistorialInversa(
     if (tipoOt === "sin_clasificar") {
       if (item.tipo_ot?.trim()) return false;
     } else if (tipoOt && item.tipo_ot !== tipoOt) {
+      return false;
+    }
+
+    if (estadoOt === "sin_estado") {
+      if (item.estado_ot?.trim()) return false;
+    } else if (estadoOt && item.estado_ot !== estadoOt) {
       return false;
     }
 
@@ -456,6 +479,7 @@ function mapInversaRow(row: Record<string, unknown>): LogisticaInversaRow {
     certificado_at: asText(row.certificado_at) || null,
     vendido_chatarrero_at: asText(row.vendido_chatarrero_at) || null,
     tipo_ot: asText(row.tipo_ot) || null,
+    estado_ot: asText(row.estado_ot) || null,
   };
 }
 
@@ -630,6 +654,8 @@ export default function LogisticaDashboard() {
   );
   const [inversaFilterTipoOt, setInversaFilterTipoOt] =
     useState<TipoOtFiltro>("");
+  const [inversaFilterEstadoOt, setInversaFilterEstadoOt] =
+    useState<EstadoOtFiltro>("");
   const [inversaSyncing, setInversaSyncing] = useState(false);
   const [inversaSyncMessage, setInversaSyncMessage] = useState<{
     type: "success" | "error";
@@ -1076,6 +1102,7 @@ export default function LogisticaDashboard() {
         estados: gestionEstadoFiltros,
         estadoRepuesto: estadoRepuestoFiltros,
         tipoOt: inversaFilterTipoOt,
+        estadoOt: inversaFilterEstadoOt,
         desde: inversaFechaDesde,
         hasta: inversaFechaHasta,
       });
@@ -1092,6 +1119,7 @@ export default function LogisticaDashboard() {
         Cliente: asText(item.cliente_nombre),
         OT: asText(item.ot_numero),
         TIPO: item.tipo_ot?.trim() ? item.tipo_ot : "-",
+        "Estado OT": item.estado_ot?.trim() ? item.estado_ot : "-",
         Placa: asText(item.placa),
         Código: asText(item.linea_codigo),
         Descripción: asText(item.linea_descripcion),
@@ -1677,6 +1705,37 @@ export default function LogisticaDashboard() {
     [inversaItems]
   );
 
+  // Opciones del combo Estado OT: solo estados presentes en las filas
+  // cargadas (antes de filtrar). "Todos" siempre visible.
+  const estadoOtOptions = useMemo(() => {
+    const presentes = new Set(
+      inversaItems
+        .map((i) => i.estado_ot?.trim())
+        .filter((v): v is string => Boolean(v))
+    );
+    const haySinEstado = inversaItems.some((i) => !i.estado_ot?.trim());
+    const options: { value: EstadoOtFiltro; label: string }[] = [
+      { value: "", label: "Todos" },
+    ];
+    for (const estado of ["ABIERTO", "FACTURADO", "ANULADO"] as const) {
+      if (presentes.has(estado)) {
+        options.push({ value: estado, label: estado });
+      }
+    }
+    if (haySinEstado) {
+      options.push({ value: "sin_estado", label: "Sin estado" });
+    }
+    return options;
+  }, [inversaItems]);
+
+  // Si el estado seleccionado deja de existir en los datos, volver a "Todos".
+  useEffect(() => {
+    if (inversaFilterEstadoOt === "") return;
+    if (!estadoOtOptions.some((o) => o.value === inversaFilterEstadoOt)) {
+      setInversaFilterEstadoOt("");
+    }
+  }, [estadoOtOptions, inversaFilterEstadoOt]);
+
   const inversaFechaRangeInvalid = isInversaFechaRangeInvalid(
     inversaFechaDesde,
     inversaFechaHasta
@@ -1689,6 +1748,7 @@ export default function LogisticaDashboard() {
         estados: gestionEstadoFiltros,
         estadoRepuesto: estadoRepuestoFiltros,
         tipoOt: inversaFilterTipoOt,
+        estadoOt: inversaFilterEstadoOt,
         desde: inversaFechaDesde,
         hasta: inversaFechaHasta,
       }),
@@ -1698,6 +1758,7 @@ export default function LogisticaDashboard() {
       gestionEstadoFiltros,
       estadoRepuestoFiltros,
       inversaFilterTipoOt,
+      inversaFilterEstadoOt,
       inversaFechaDesde,
       inversaFechaHasta,
     ]
@@ -1711,6 +1772,7 @@ export default function LogisticaDashboard() {
     gestionEstadoFiltros,
     estadoRepuestoFiltros,
     inversaFilterTipoOt,
+    inversaFilterEstadoOt,
     inversaFechaDesde,
     inversaFechaHasta,
   ]);
@@ -2281,6 +2343,29 @@ export default function LogisticaDashboard() {
                   ))}
                 </select>
               </label>
+              <label className="block shrink-0">
+                <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Estado OT
+                </span>
+                <select
+                  value={inversaFilterEstadoOt}
+                  onChange={(e) =>
+                    setInversaFilterEstadoOt(e.target.value as EstadoOtFiltro)
+                  }
+                  aria-label="Estado OT"
+                  className={`rounded-md border px-3 py-1.5 text-sm shadow-sm outline-none transition ${
+                    inversaFilterEstadoOt
+                      ? "border-accent/40 bg-accent/10 text-accent"
+                      : "border-gray-300 bg-white text-slate-700"
+                  }`}
+                >
+                  {estadoOtOptions.map((opt) => (
+                    <option key={opt.value || "todos"} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
 
             <div className="flex shrink-0 flex-col items-stretch gap-1 sm:flex-row sm:items-center sm:justify-end lg:pb-0.5">
@@ -2526,6 +2611,7 @@ export default function LogisticaDashboard() {
                         gestionEstadoFiltros.length === 0 &&
                         estadoRepuestoFiltros.length === 0 &&
                         !inversaFilterTipoOt &&
+                        !inversaFilterEstadoOt &&
                         !inversaFechaDesde &&
                         !inversaFechaHasta
                           ? "No hay registros en la base de datos. Si en Supabase sí hay filas, revisa las políticas RLS (SELECT) de public.logistica_inversa."

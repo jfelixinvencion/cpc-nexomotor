@@ -136,6 +136,7 @@ type LogisticaInversaRow = {
   linea_cantidad: number | null;
   linea_fecha_entrega: string;
   tipo_ot: string | null;
+  estado_ot: string | null;
   source_payload: SigmaSpare;
 };
 
@@ -854,19 +855,109 @@ function isMissingTipoOtColumn(message: string): boolean {
   );
 }
 
+function isMissingEstadoOtColumn(message: string): boolean {
+  return (
+    /estado_ot/i.test(message) &&
+    /schema cache|does not exist|could not find|column/i.test(message)
+  );
+}
+
+type EstadoOtColumnState = { missing: boolean };
+type EstadoOt = "ABIERTO" | "FACTURADO" | "ANULADO";
+
+function noteEstadoOtColumnMissing(state: EstadoOtColumnState) {
+  if (state.missing) return;
+  state.missing = true;
+  console.warn(
+    "[sync-inversa] columna public.logistica_inversa.estado_ot no existe; el sync continúa sin guardarla. Ejecute la migración de estado_ot"
+  );
+}
+
+/** PostgREST corta cada respuesta en 1000 filas. */
+const VENTAS_TALLER_PAGE = 1000;
+
+function normalizeEstadoOt(value: string | null | undefined): string {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\\u0300-\\u036f]/g, "")
+    .trim()
+    .toUpperCase();
+}
+
+/**
+ * El estado de la OT es el del conjunto de líneas, no el de una línea.
+ * ANULADO gana si aparece una vez; si no, FACTURADO; el resto es ABIERTO.
+ * Misma regla que sync-ventas-taller.
+ */
+function estadoOtDeLineas(
+  lineas: readonly { estado: string | null }[]
+): EstadoOt {
+  let facturado = false;
+  for (const linea of lineas) {
+    const estado = normalizeEstadoOt(linea.estado);
+    if (estado === "ANULADO") return "ANULADO";
+    if (estado === "FACTURADO") facturado = true;
+  }
+  return facturado ? "FACTURADO" : "ABIERTO";
+}
+
+/**
+ * Mapa ot -> estado de OT desde public.ventas_taller.
+ * Una sola pasada paginada (orden por ot + id para paginación estable);
+ * nunca consulta ventas_taller por OT ni dentro del bucle de detalles.
+ */
+async function loadEstadoOtByOt(): Promise<Map<string, EstadoOt>> {
+  const lineas = new Map<string, { estado: string | null }[]>();
+  let from = 0;
+
+  for (;;) {
+    const { data, error } = await supabaseAdmin
+      .from("ventas_taller")
+      .select("ot,estado")
+      .order("ot", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + VENTAS_TALLER_PAGE - 1);
+    if (error) {
+      throw new Error(`ventas_taller estado_ot select: ${error.message}`);
+    }
+
+    const page = (data ?? []) as { ot?: unknown; estado?: unknown }[];
+    for (const row of page) {
+      const ot = asNonEmptyString(row.ot);
+      if (!ot) continue;
+      const list = lineas.get(ot) ?? [];
+      list.push({ estado: asNonEmptyString(row.estado) });
+      lineas.set(ot, list);
+    }
+
+    if (page.length < VENTAS_TALLER_PAGE) break;
+    from += VENTAS_TALLER_PAGE;
+  }
+
+  const map = new Map<string, EstadoOt>();
+  for (const [ot, rows] of lineas) {
+    map.set(ot, estadoOtDeLineas(rows));
+  }
+  return map;
+}
+
+function toUpsertPayload(
+  row: LogisticaInversaRow,
+  tipoOtColumn: TipoOtColumnState,
+  estadoOtColumn: EstadoOtColumnState
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...row };
+  if (tipoOtColumn.missing) delete payload.tipo_ot;
+  if (estadoOtColumn.missing) delete payload.estado_ot;
+  return payload;
+}
+
 function noteTipoOtColumnMissing(state: TipoOtColumnState) {
   if (state.missing) return;
   state.missing = true;
   console.warn(
     "[sync-inversa] columna public.logistica_inversa.tipo_ot no existe; el sync continúa sin guardarla. Ejecute sql/logistica_inversa_tipo_ot.sql"
   );
-}
-
-function withoutTipoOt(
-  row: LogisticaInversaRow
-): Omit<LogisticaInversaRow, "tipo_ot"> {
-  const { tipo_ot: _omit, ...rest } = row;
-  return rest;
 }
 
 /**
@@ -913,7 +1004,8 @@ async function fillNullTipoOt(
 function rowsFromDetail(
   detail: SpareDetailPayload | null | undefined,
   fallbackOtNumero: string | null,
-  listOperationType: string | null
+  listOperationType: string | null,
+  estadoOtByOt: Map<string, EstadoOt>
 ): LogisticaInversaRow[] {
   if (!detail) return [];
 
@@ -936,6 +1028,11 @@ function rowsFromDetail(
   const placa = resolvePlaca(detail);
   const clienteNombre = resolveClienteNombre(detail);
   const tipoOt = resolveTipoOt(detail, listOperationType);
+  // OT fuera del mapa de ventas_taller: estado_ot queda NULL en filas nuevas
+  // y conserva el valor previo en filas existentes.
+  const estadoOt = otNumero
+    ? (estadoOtByOt.get(otNumero.trim()) ?? null)
+    : null;
 
   const rows: LogisticaInversaRow[] = [];
 
@@ -962,6 +1059,7 @@ function rowsFromDetail(
             : null,
       linea_fecha_entrega: delivery.value,
       tipo_ot: tipoOt,
+      estado_ot: estadoOt,
       source_payload: spare,
     });
   }
@@ -980,7 +1078,8 @@ function rowsFromDetail(
  */
 async function upsertFillNullHeaders(
   rows: LogisticaInversaRow[],
-  tipoOtColumn: TipoOtColumnState
+  tipoOtColumn: TipoOtColumnState,
+  estadoOtColumn: EstadoOtColumnState
 ): Promise<number> {
   const valid = dedupeRowsByOtAndCode(
     rows.filter(
@@ -997,9 +1096,9 @@ async function upsertFillNullHeaders(
   let attempted = 0;
   for (let i = 0; i < valid.length; i += INSERT_BATCH) {
     const batch = valid.slice(i, i + INSERT_BATCH);
-    const payload = tipoOtColumn.missing
-      ? batch.map(withoutTipoOt)
-      : batch;
+    const payload = batch.map((row) =>
+      toUpsertPayload(row, tipoOtColumn, estadoOtColumn)
+    );
 
     let { error: insertError } = await supabaseAdmin
       .from("logistica_inversa")
@@ -1016,15 +1115,72 @@ async function upsertFillNullHeaders(
       noteTipoOtColumnMissing(tipoOtColumn);
       const retry = await supabaseAdmin
         .from("logistica_inversa")
-        .upsert(batch.map(withoutTipoOt), {
-          onConflict: "ot_id,linea_codigo",
-          ignoreDuplicates: true,
-        });
+        .upsert(
+          batch.map((row) =>
+            toUpsertPayload(row, tipoOtColumn, estadoOtColumn)
+          ),
+          {
+            onConflict: "ot_id,linea_codigo",
+            ignoreDuplicates: true,
+          }
+        );
+      insertError = retry.error;
+    }
+
+    if (
+      insertError &&
+      !estadoOtColumn.missing &&
+      isMissingEstadoOtColumn(insertError.message)
+    ) {
+      noteEstadoOtColumnMissing(estadoOtColumn);
+      const retry = await supabaseAdmin
+        .from("logistica_inversa")
+        .upsert(
+          batch.map((row) =>
+            toUpsertPayload(row, tipoOtColumn, estadoOtColumn)
+          ),
+          {
+            onConflict: "ot_id,linea_codigo",
+            ignoreDuplicates: true,
+          }
+        );
       insertError = retry.error;
     }
 
     if (insertError) {
       throw new Error(`Supabase upsert insert: ${insertError.message}`);
+    }
+
+    // Refresca estado_ot en las filas ya existentes de las OT del mapa
+    // (ABIERTO -> FACTURADO, etc.). El valor es por OT: se agrupa por
+    // estado y se actualiza por ot_id. Las OT fuera del mapa no se tocan.
+    if (!estadoOtColumn.missing) {
+      const otIdsByEstado = new Map<string, number[]>();
+      for (const row of batch) {
+        if (!row.estado_ot) continue;
+        const list = otIdsByEstado.get(row.estado_ot) ?? [];
+        list.push(row.ot_id);
+        otIdsByEstado.set(row.estado_ot, list);
+      }
+      for (const [estado, otIds] of otIdsByEstado) {
+        if (estadoOtColumn.missing) break;
+        const unique = Array.from(new Set(otIds));
+        for (let j = 0; j < unique.length; j += 200) {
+          const { error: estadoError } = await supabaseAdmin
+            .from("logistica_inversa")
+            .update({ estado_ot: estado })
+            .in("ot_id", unique.slice(j, j + 200));
+          if (estadoError) {
+            if (isMissingEstadoOtColumn(estadoError.message)) {
+              noteEstadoOtColumnMissing(estadoOtColumn);
+              break;
+            }
+            throw new Error(
+              `Supabase estado_ot refresh: ${estadoError.message}`
+            );
+          }
+        }
+      }
     }
 
     if (!tipoOtColumn.missing) {
@@ -1520,6 +1676,11 @@ export async function POST(request: NextRequest) {
     }
 
     const tipoOtColumn: TipoOtColumnState = { missing: false };
+    const estadoOtColumn: EstadoOtColumnState = { missing: false };
+    const estadoOtByOt = await loadEstadoOtByOt();
+    console.log(
+      `[sync-inversa] estado_ot: ${estadoOtByOt.size} OTs con estado en ventas_taller`
+    );
     const completedFacturadaIds = await loadCompletedFacturadaOtIds(uniqueIds);
     const idsToFetch = uniqueIds.filter(
       (id) =>
@@ -1636,7 +1797,8 @@ export async function POST(request: NextRequest) {
         const rows = rowsFromDetail(
           r.detail,
           fallbackOtNumero,
-          operationTypeById.get(r.id) ?? null
+          operationTypeById.get(r.id) ?? null,
+          estadoOtByOt
         );
         if (rows.length === 0 && !resolvedOtNumero) {
           skippedNoOtNumero += 1;
@@ -1651,7 +1813,11 @@ export async function POST(request: NextRequest) {
         }
 
         try {
-          const persisted = await upsertFillNullHeaders(rows, tipoOtColumn);
+          const persisted = await upsertFillNullHeaders(
+            rows,
+            tipoOtColumn,
+            estadoOtColumn
+          );
           insertedAttempted += persisted;
           sparesWithDelivery += rows.length;
           if (facturada) {
@@ -1677,6 +1843,25 @@ export async function POST(request: NextRequest) {
     await fillNullTipoOt(tipoOtColumn, listTipoAssignments);
 
     diagnostics.spare_date_fields_used = Array.from(dateFieldsUsed);
+
+    let estadoOtNulos: number | null = null;
+    if (!estadoOtColumn.missing) {
+      const { count, error: countError } = await supabaseAdmin
+        .from("logistica_inversa")
+        .select("id", { count: "exact", head: true })
+        .is("estado_ot", null);
+      if (countError) {
+        console.warn(
+          `[sync-inversa] conteo estado_ot nulo falló: ${countError.message}`
+        );
+      } else {
+        estadoOtNulos = count ?? 0;
+      }
+    }
+    console.log(
+      `[sync-inversa] filas logistica_inversa con estado_ot nulo: ${estadoOtNulos ?? "(no disponible)"}`
+    );
+
     console.log(
       `[sync-inversa] spares with delivery=${diagnostics.spares_with_delivery_date} without=${diagnostics.spares_without_delivery_date} empty_ot_ids=${diagnostics.ots_empty_spares.join(",") || "(none)"} fields=${diagnostics.spare_date_fields_used.join(",") || "(none)"} skipped_facturada_constancia=${skippedFacturadaWithConstancia} preventivo_descartadas_detalle=${preventivoDiscardedOnDetail}`
     );
@@ -1692,6 +1877,7 @@ export async function POST(request: NextRequest) {
       inserted_attempted: insertedAttempted,
       skipped_no_spares: skippedNoSpares,
       skipped_no_ot_numero: skippedNoOtNumero,
+      estado_ot_nulos: estadoOtNulos,
       preventivo: {
         ...preventivo.stats,
         discarded_on_detail: preventivoDiscardedOnDetail,
