@@ -873,74 +873,6 @@ function noteEstadoOtColumnMissing(state: EstadoOtColumnState) {
   );
 }
 
-/** PostgREST corta cada respuesta en 1000 filas. */
-const VENTAS_TALLER_PAGE = 1000;
-
-function normalizeEstadoOt(value: string | null | undefined): string {
-  return String(value ?? "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .trim()
-    .toUpperCase();
-}
-
-/**
- * El estado de la OT es el del conjunto de líneas, no el de una línea.
- * ANULADO gana si aparece una vez; si no, FACTURADO; el resto es ABIERTO.
- * Misma regla que sync-ventas-taller.
- */
-function estadoOtDeLineas(
-  lineas: readonly { estado: string | null }[]
-): EstadoOt {
-  let facturado = false;
-  for (const linea of lineas) {
-    const estado = normalizeEstadoOt(linea.estado);
-    if (estado === "ANULADO") return "ANULADO";
-    if (estado === "FACTURADO") facturado = true;
-  }
-  return facturado ? "FACTURADO" : "ABIERTO";
-}
-
-/**
- * Mapa ot -> estado de OT desde public.ventas_taller.
- * Una sola pasada paginada (orden por ot + id para paginación estable);
- * nunca consulta ventas_taller por OT ni dentro del bucle de detalles.
- */
-async function loadEstadoOtByOt(): Promise<Map<string, EstadoOt>> {
-  const lineas = new Map<string, { estado: string | null }[]>();
-  let from = 0;
-
-  for (;;) {
-    const { data, error } = await supabaseAdmin
-      .from("ventas_taller")
-      .select("ot,estado")
-      .order("ot", { ascending: true })
-      .order("id", { ascending: true })
-      .range(from, from + VENTAS_TALLER_PAGE - 1);
-    if (error) {
-      throw new Error(`ventas_taller estado_ot select: ${error.message}`);
-    }
-
-    const page = (data ?? []) as { ot?: unknown; estado?: unknown }[];
-    for (const row of page) {
-      const ot = asNonEmptyString(row.ot);
-      if (!ot) continue;
-      const list = lineas.get(ot) ?? [];
-      list.push({ estado: asNonEmptyString(row.estado) });
-      lineas.set(ot, list);
-    }
-
-    if (page.length < VENTAS_TALLER_PAGE) break;
-    from += VENTAS_TALLER_PAGE;
-  }
-
-  const map = new Map<string, EstadoOt>();
-  for (const [ot, rows] of lineas) {
-    map.set(ot, estadoOtDeLineas(rows));
-  }
-  return map;
-}
-
 function toUpsertPayload(
   row: LogisticaInversaRow,
   tipoOtColumn: TipoOtColumnState,
@@ -1005,7 +937,7 @@ function rowsFromDetail(
   detail: SpareDetailPayload | null | undefined,
   fallbackOtNumero: string | null,
   listOperationType: string | null,
-  estadoOtByOt: Map<string, EstadoOt>
+  estadoOt: EstadoOt
 ): LogisticaInversaRow[] {
   if (!detail) return [];
 
@@ -1028,11 +960,6 @@ function rowsFromDetail(
   const placa = resolvePlaca(detail);
   const clienteNombre = resolveClienteNombre(detail);
   const tipoOt = resolveTipoOt(detail, listOperationType);
-  // OT fuera del mapa de ventas_taller: estado_ot queda NULL en filas nuevas
-  // y conserva el valor previo en filas existentes.
-  const estadoOt = otNumero
-    ? (estadoOtByOt.get(otNumero.trim()) ?? null)
-    : null;
 
   const rows: LogisticaInversaRow[] = [];
 
@@ -1677,10 +1604,6 @@ export async function POST(request: NextRequest) {
 
     const tipoOtColumn: TipoOtColumnState = { missing: false };
     const estadoOtColumn: EstadoOtColumnState = { missing: false };
-    const estadoOtByOt = await loadEstadoOtByOt();
-    console.log(
-      `[sync-inversa] estado_ot: ${estadoOtByOt.size} OTs con estado en ventas_taller`
-    );
     const completedFacturadaIds = await loadCompletedFacturadaOtIds(uniqueIds);
     const idsToFetch = uniqueIds.filter(
       (id) =>
@@ -1748,6 +1671,9 @@ export async function POST(request: NextRequest) {
         const fallbackOtNumero = otNumeroById.get(r.id) ?? null;
         const resolvedOtNumero = resolveOtNumero(r.detail, fallbackOtNumero);
         const facturada = isListedAsFacturado(generalStatusesById.get(r.id));
+        // estado_ot sale del general_status del listado Sigma: FACTURADO solo
+        // si todos los estados vistos para la OT son FACTURADO; resto ABIERTO.
+        const estadoOt: EstadoOt = facturada ? "FACTURADO" : "ABIERTO";
 
         if (!Array.isArray(r.detail.spares) || r.detail.spares.length === 0) {
           skippedNoSpares += 1;
@@ -1798,7 +1724,7 @@ export async function POST(request: NextRequest) {
           r.detail,
           fallbackOtNumero,
           operationTypeById.get(r.id) ?? null,
-          estadoOtByOt
+          estadoOt
         );
         if (rows.length === 0 && !resolvedOtNumero) {
           skippedNoOtNumero += 1;
