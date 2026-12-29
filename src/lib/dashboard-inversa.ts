@@ -22,7 +22,7 @@ export const CUBOS = [
 export type CuboInversa = (typeof CUBOS)[number];
 
 export const ESTADOS_NORM = [
-  "AVERIADO",
+  "ENTREGADO",
   "PENDIENTE",
   "NO RETORNABLE",
   "NO DEVUELTO",
@@ -201,7 +201,7 @@ export type InversaResumen = {
 
 /** Valor canónico / cubo de estado → etiqueta en pantalla. */
 export const ESTADO_LABEL: Record<EstadoNorm, string> = {
-  AVERIADO: displayEstadoRepuesto("AVERIADO") || "Averiado",
+  ENTREGADO: displayEstadoRepuesto("ENTREGADO") || "Entregado",
   PENDIENTE: "Pendiente",
   "NO RETORNABLE": displayEstadoRepuesto("NO RETORNABLE") || "No retornable",
   "NO DEVUELTO": displayEstadoRepuesto("NO DEVUELTO") || "No devuelto",
@@ -331,11 +331,11 @@ export function classifyEstado(estadoRepuesto: unknown): {
     };
   }
   const canon = canonicalizeEstadoRepuesto(estadoRaw);
-  if (canon === "AVERIADO") {
+  if (canon === "ENTREGADO") {
     return {
-      estadoNorm: "AVERIADO",
+      estadoNorm: "ENTREGADO",
       cubo: "devuelto",
-      estadoLabel: etiquetaEstado("AVERIADO"),
+      estadoLabel: etiquetaEstado("ENTREGADO"),
       estadoRaw,
     };
   }
@@ -358,7 +358,7 @@ export function classifyEstado(estadoRepuesto: unknown): {
   return {
     estadoNorm: "OTRO",
     cubo: "otro",
-    estadoLabel: estadoRaw ?? etiquetaEstado("OTRO"),
+    estadoLabel: displayEstadoRepuesto(estadoRaw) || etiquetaEstado("OTRO"),
     estadoRaw,
   };
 }
@@ -751,7 +751,7 @@ export function isEstadoNorm(value: string): value is EstadoNorm {
 
 export function parseEstadoNormFiltro(value: string): EstadoNorm | null {
   const key = normalizeEstadoKey(value);
-  if (key === "AVERIADO") return "AVERIADO";
+  if (key === "ENTREGADO" || key === "AVERIADO") return "ENTREGADO";
   if (key === "PENDIENTE") return "PENDIENTE";
   if (key === "CONSUMIBLE" || key === "NO RETORNABLE") return "NO RETORNABLE";
   if (key === "SIN DEVOLUCION" || key === "NO DEVUELTO") return "NO DEVUELTO";
