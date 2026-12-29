@@ -4,9 +4,11 @@ import {
   INVERSA_PAGE_SIZE,
   addCategoriaCandidate,
   addCostoCandidate,
-  buildInversaResumen,
+  applyFiltrosDashboard,
+  buildDashboardInversa,
   enrichInversaLines,
   matchesDetalleFiltros,
+  parseDashboardFiltros,
   parseDetalleSearchParams,
   toDetalleRow,
   type ClasificacionCategoriaRow,
@@ -27,6 +29,7 @@ const INVERSA_COLUMNS = [
   "linea_cantidad",
   "linea_fecha_entrega",
   "estado_repuesto",
+  "estado_ot",
   "observaciones",
   "vendido_chatarrero_at",
   "fecha_registro_retorno",
@@ -55,6 +58,7 @@ async function loadEnrichedLines() {
       const { data, error } = await supabaseAdmin
         .from("logistica_inversa")
         .select(INVERSA_COLUMNS)
+        .order("id", { ascending: true })
         .range(from, to);
       return { data: (data as InversaRawRow[] | null) ?? null, error };
     }),
@@ -62,6 +66,7 @@ async function loadEnrichedLines() {
       const { data, error } = await supabaseAdmin
         .from("repuestos")
         .select("codigo,stock,costo_unitario_soles")
+        .order("codigo", { ascending: true })
         .range(from, to);
       return { data: (data as RepuestoCostoRow[] | null) ?? null, error };
     }),
@@ -69,6 +74,7 @@ async function loadEnrichedLines() {
       const { data, error } = await supabaseAdmin
         .from("repuestos_clasificacion")
         .select("codigo,categoria")
+        .order("codigo", { ascending: true })
         .range(from, to);
       return {
         data: (data as ClasificacionCategoriaRow[] | null) ?? null,
@@ -96,8 +102,17 @@ export async function GET(request: NextRequest) {
   if (denied) return denied;
 
   try {
+    const parsedFiltros = parseDashboardFiltros(request.nextUrl.searchParams);
+    if ("error" in parsedFiltros) {
+      return NextResponse.json(
+        { success: false, error: parsedFiltros.error },
+        { status: 400 }
+      );
+    }
+    const { filtros, mesSolicitado } = parsedFiltros;
+
     const detalle = request.nextUrl.searchParams.get("detalle") === "1";
-    const { lines, excluidasVendido } = await loadEnrichedLines();
+    const lines = await loadEnrichedLines();
 
     if (detalle) {
       const parsed = parseDetalleSearchParams(request.nextUrl.searchParams);
@@ -107,13 +122,13 @@ export async function GET(request: NextRequest) {
           { status: 400 }
         );
       }
-      const items = lines
+      const items = applyFiltrosDashboard(lines, filtros)
         .filter((line) => matchesDetalleFiltros(line, parsed))
         .map(toDetalleRow);
       return NextResponse.json({ success: true, items });
     }
 
-    const resumen = buildInversaResumen(lines, excluidasVendido);
+    const resumen = buildDashboardInversa(lines, filtros, !mesSolicitado);
     return NextResponse.json({ success: true, ...resumen });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Error desconocido";
