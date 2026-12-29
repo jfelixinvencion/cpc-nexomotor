@@ -10,8 +10,6 @@ export { normalizeEstadoKey } from "@/lib/logistica-inversa-estado";
 export const INVERSA_PAGE_SIZE = 1000;
 export const LINEA_FECHA_YMD_RE = /^(\d{4})-(\d{2})-(\d{2})/;
 export const SIN_CATEGORIA = "Sin categoría";
-export const SIN_VALORIZAR = "Sin valorizar";
-export const VALOR_SIN_IGV_LABEL = "Valor sin IGV";
 
 export const CUBOS = [
   "devuelto",
@@ -23,9 +21,10 @@ export type CuboInversa = (typeof CUBOS)[number];
 
 export const ESTADOS_NORM = [
   "ENTREGADO",
-  "PENDIENTE",
   "NO RETORNABLE",
   "NO DEVUELTO",
+  "PENDIENTE",
+  "NO LOCALIZADO",
   "OTRO",
 ] as const;
 export type EstadoNorm = (typeof ESTADOS_NORM)[number];
@@ -50,6 +49,7 @@ export type InversaRawRow = {
   linea_cantidad: number | string | null;
   linea_fecha_entrega: string | null;
   estado_repuesto: string | null;
+  estado_ot?: string | null;
   observaciones: string | null;
   vendido_chatarrero_at: string | null;
   fecha_registro_retorno: string | null;
@@ -66,13 +66,6 @@ export type ClasificacionCategoriaRow = {
   categoria: string | null;
 };
 
-export type CuboTotales = {
-  lineas: number;
-  cantidad: number;
-  valorizado: number | null;
-  sinValorizar: number;
-};
-
 export type EnrichedInversaLine = {
   id: string;
   otKey: string | null;
@@ -87,6 +80,8 @@ export type EnrichedInversaLine = {
   estadoNorm: EstadoNorm;
   estadoLabel: string;
   cubo: CuboInversa;
+  vendido: boolean;
+  estadoOt: string | null;
   observaciones: string | null;
   categoria: string | null;
   valor: number | null;
@@ -121,113 +116,18 @@ export type InversaDetalleRow = {
   motivo: string | null;
 };
 
-export type MensualInversa = {
-  mes: string;
-  devueltoLineas: number;
-  pendienteLineas: number;
-  noRetornableLineas: number;
-  otroLineas: number;
-  devueltoCantidad: number;
-  pendienteCantidad: number;
-  noRetornableCantidad: number;
-  avanceLineas: number | null;
-  avanceCantidad: number | null;
-};
-
-export type EstadoPorMes = {
-  mes: string;
-  estados: Array<{ estado: string; estadoNorm: EstadoNorm; lineas: number }>;
-};
-
-export type CategoriaPendiente = {
-  categoria: string;
-  lineas: number;
-  cantidad: number;
-  valorizado: number | null;
-  sinValorizar: number;
-};
-
-export type AntiguedadPendiente = {
-  bucket: AntiguedadBucket;
-  label: string;
-  lineas: number;
-  cantidad: number;
-  valorizado: number | null;
-  sinValorizar: number;
-};
-
-export type TopPendiente = {
-  codigo: string;
-  descripcion: string | null;
-  categoria: string | null;
-  lineas: number;
-  cantidad: number;
-  valorizado: number;
-};
-
-export type InversaResumen = {
-  fechaCorte: string;
-  excluidasVendido: {
-    lineas: number;
-    nota: string;
-    porEstado: Array<{ estado: string; lineas: number }>;
-  };
-  kpis: {
-    avanceLineas: number | null;
-    avanceCantidad: number | null;
-    valorizadoPendiente: number | null;
-    valorizadoDevuelto: number | null;
-    valorizadoNoRetornable: number | null;
-    lineasPendientes: number;
-    otsPendientes: number;
-    antiguedadPromedioPendiente: number | null;
-    cubos: Record<CuboInversa, CuboTotales>;
-    noRetornableDetalle: {
-      consumible: CuboTotales;
-      sinDevolucion: CuboTotales;
-    };
-  };
-  mensual: MensualInversa[];
-  estadoPorMes: EstadoPorMes[];
-  pendientePorCategoria: CategoriaPendiente[];
-  antiguedadPendiente: AntiguedadPendiente[];
-  top10Pendiente: TopPendiente[];
-  calidad: {
-    sinValorizar: number;
-    sinCategoria: number;
-    otroEstado: number;
-  };
-};
-
 /** Valor canónico / cubo de estado → etiqueta en pantalla. */
 export const ESTADO_LABEL: Record<EstadoNorm, string> = {
   ENTREGADO: displayEstadoRepuesto("ENTREGADO") || "Entregado",
   PENDIENTE: "Pendiente",
   "NO RETORNABLE": displayEstadoRepuesto("NO RETORNABLE") || "No retornable",
   "NO DEVUELTO": displayEstadoRepuesto("NO DEVUELTO") || "No devuelto",
+  "NO LOCALIZADO": displayEstadoRepuesto("NO LOCALIZADO") || "No localizado",
   OTRO: "Otro estado",
-};
-
-export const CUBO_LABEL: Record<CuboInversa, string> = {
-  devuelto: "Devuelto",
-  pendiente: "Pendiente",
-  no_retornable: "No recuperable",
-  otro: "Otro estado",
 };
 
 export function etiquetaEstado(estadoNorm: EstadoNorm): string {
   return ESTADO_LABEL[estadoNorm];
-}
-
-export const ANTIGUEDAD_LABEL: Record<AntiguedadBucket, string> = {
-  "0-30": "0-30 días",
-  "31-60": "31-60 días",
-  "61-90": "61-90 días",
-  "90+": "Más de 90 días",
-};
-
-function emptyCubo(): CuboTotales {
-  return { lineas: 0, cantidad: 0, valorizado: null, sinValorizar: 0 };
 }
 
 export function asNullableText(value: unknown): string | null {
@@ -355,6 +255,14 @@ export function classifyEstado(estadoRepuesto: unknown): {
       estadoRaw,
     };
   }
+  if (canon === "NO LOCALIZADO") {
+    return {
+      estadoNorm: "NO LOCALIZADO",
+      cubo: "no_retornable",
+      estadoLabel: etiquetaEstado("NO LOCALIZADO"),
+      estadoRaw,
+    };
+  }
   return {
     estadoNorm: "OTRO",
     cubo: "otro",
@@ -400,21 +308,12 @@ export function enrichInversaLines(
   costos: Map<string, { stock: number; costo: number | null }>,
   categorias: Map<string, string>,
   todayYmd = todayYmdLima()
-): {
-  lines: EnrichedInversaLine[];
-  excluidasVendido: InversaResumen["excluidasVendido"];
-} {
-  const excludedByEstado = new Map<string, number>();
-  let excluidas = 0;
+): EnrichedInversaLine[] {
   const lines: EnrichedInversaLine[] = [];
 
   for (const row of rows) {
-    if (isVendidoChatarrero(row.vendido_chatarrero_at)) {
-      excluidas += 1;
-      const estado = asNullableText(row.estado_repuesto) ?? "(vacío)";
-      excludedByEstado.set(estado, (excludedByEstado.get(estado) ?? 0) + 1);
-      continue;
-    }
+    // SKU genérico excluido por completo: no cuenta en ningún agregado.
+    if (isSkuExcluido(row.linea_codigo)) continue;
 
     const classified = classifyEstado(row.estado_repuesto);
     const codigo = normalizeCodigo(row.linea_codigo) || "(sin código)";
@@ -442,6 +341,8 @@ export function enrichInversaLines(
       estadoNorm: classified.estadoNorm,
       estadoLabel: classified.estadoLabel,
       cubo: classified.cubo,
+      vendido: isVendidoChatarrero(row.vendido_chatarrero_at),
+      estadoOt: asNullableText(row.estado_ot),
       observaciones: asNullableText(row.observaciones),
       categoria: categorias.get(codigo) ?? null,
       valor,
@@ -450,39 +351,7 @@ export function enrichInversaLines(
     });
   }
 
-  const porEstado = [...excludedByEstado.entries()]
-    .map(([estado, lineas]) => ({ estado, lineas }))
-    .sort((a, b) => b.lineas - a.lineas);
-
-  return {
-    lines,
-    excluidasVendido: {
-      lineas: excluidas,
-      nota:
-        excluidas === 1
-          ? "1 línea vendida a chatarra excluida"
-          : `${excluidas} líneas vendidas a chatarra excluidas`,
-      porEstado,
-    },
-  };
-}
-
-function addToCubo(target: CuboTotales, line: EnrichedInversaLine) {
-  target.lineas += 1;
-  if (line.cantidad != null) target.cantidad += line.cantidad;
-  if (line.valor == null) target.sinValorizar += 1;
-  else {
-    target.valorizado = roundMoney((target.valorizado ?? 0) + line.valor);
-  }
-}
-
-export function avancePct(
-  devuelto: number,
-  pendiente: number
-): number | null {
-  const denom = devuelto + pendiente;
-  if (denom <= 0) return null;
-  return Math.round((devuelto / denom) * 10000) / 100;
+  return lines;
 }
 
 export function matchesDetalleFiltros(
@@ -529,224 +398,8 @@ export function toDetalleRow(line: EnrichedInversaLine): InversaDetalleRow {
   };
 }
 
-export function buildInversaResumen(
-  lines: EnrichedInversaLine[],
-  excluidasVendido: InversaResumen["excluidasVendido"],
-  now = new Date()
-): InversaResumen {
-  const cubos: Record<CuboInversa, CuboTotales> = {
-    devuelto: emptyCubo(),
-    pendiente: emptyCubo(),
-    no_retornable: emptyCubo(),
-    otro: emptyCubo(),
-  };
-  const noRetornableDetalle = {
-    consumible: emptyCubo(),
-    sinDevolucion: emptyCubo(),
-  };
-
-  const mensualMap = new Map<string, MensualInversa>();
-  const estadoMesMap = new Map<string, Map<string, { estadoNorm: EstadoNorm; lineas: number }>>();
-  const catMap = new Map<string, CategoriaPendiente>();
-  const ageMap = new Map<AntiguedadBucket, AntiguedadPendiente>();
-  for (const bucket of ANTIGUEDAD_BUCKETS) {
-    ageMap.set(bucket, {
-      bucket,
-      label: ANTIGUEDAD_LABEL[bucket],
-      lineas: 0,
-      cantidad: 0,
-      valorizado: null,
-      sinValorizar: 0,
-    });
-  }
-  const topMap = new Map<
-    string,
-    { descripcion: string | null; categoria: string | null; lineas: number; cantidad: number; valorizado: number }
-  >();
-
-  const otPendiente = new Set<string>();
-  let ageSum = 0;
-  let ageN = 0;
-  let sinValorizar = 0;
-  let sinCategoria = 0;
-  let otroEstado = 0;
-
-  function monthRow(mes: string): MensualInversa {
-    const prev = mensualMap.get(mes);
-    if (prev) return prev;
-    const next: MensualInversa = {
-      mes,
-      devueltoLineas: 0,
-      pendienteLineas: 0,
-      noRetornableLineas: 0,
-      otroLineas: 0,
-      devueltoCantidad: 0,
-      pendienteCantidad: 0,
-      noRetornableCantidad: 0,
-      avanceLineas: null,
-      avanceCantidad: null,
-    };
-    mensualMap.set(mes, next);
-    return next;
-  }
-
-  for (const line of lines) {
-    addToCubo(cubos[line.cubo], line);
-    if (line.estadoNorm === "NO RETORNABLE") {
-      addToCubo(noRetornableDetalle.consumible, line);
-    }
-    if (line.estadoNorm === "NO DEVUELTO") {
-      addToCubo(noRetornableDetalle.sinDevolucion, line);
-    }
-
-    if (line.valor == null) sinValorizar += 1;
-    if (line.categoria == null) sinCategoria += 1;
-    if (line.estadoNorm === "OTRO") otroEstado += 1;
-
-    const mesKey = line.mes ?? "Sin fecha";
-    const month = monthRow(mesKey);
-    const qty = line.cantidad ?? 0;
-    if (line.cubo === "devuelto") {
-      month.devueltoLineas += 1;
-      month.devueltoCantidad += qty;
-    } else if (line.cubo === "pendiente") {
-      month.pendienteLineas += 1;
-      month.pendienteCantidad += qty;
-    } else if (line.cubo === "no_retornable") {
-      month.noRetornableLineas += 1;
-      month.noRetornableCantidad += qty;
-    } else {
-      month.otroLineas += 1;
-    }
-
-    let estadoMes = estadoMesMap.get(mesKey);
-    if (!estadoMes) {
-      estadoMes = new Map();
-      estadoMesMap.set(mesKey, estadoMes);
-    }
-    const estadoKey = line.estadoNorm;
-    const prevEstado = estadoMes.get(estadoKey);
-    if (prevEstado) prevEstado.lineas += 1;
-    else {
-      estadoMes.set(estadoKey, { estadoNorm: line.estadoNorm, lineas: 1 });
-    }
-
-    if (line.cubo === "pendiente") {
-      if (line.otKey) otPendiente.add(line.otKey);
-      if (line.antiguedadDias != null) {
-        ageSum += line.antiguedadDias;
-        ageN += 1;
-      }
-      const cat = line.categoria ?? SIN_CATEGORIA;
-      const catRow = catMap.get(cat) ?? {
-        categoria: cat,
-        lineas: 0,
-        cantidad: 0,
-        valorizado: null,
-        sinValorizar: 0,
-      };
-      catRow.lineas += 1;
-      if (line.cantidad != null) catRow.cantidad += line.cantidad;
-      if (line.valor == null) catRow.sinValorizar += 1;
-      else catRow.valorizado = roundMoney((catRow.valorizado ?? 0) + line.valor);
-      catMap.set(cat, catRow);
-
-      if (line.antiguedadBucket) {
-        const ageRow = ageMap.get(line.antiguedadBucket);
-        if (ageRow) {
-          ageRow.lineas += 1;
-          if (line.cantidad != null) ageRow.cantidad += line.cantidad;
-          if (line.valor == null) ageRow.sinValorizar += 1;
-          else {
-            ageRow.valorizado = roundMoney((ageRow.valorizado ?? 0) + line.valor);
-          }
-        }
-      }
-
-      if (line.valor != null) {
-        const top = topMap.get(line.codigo) ?? {
-          descripcion: line.descripcion,
-          categoria: line.categoria,
-          lineas: 0,
-          cantidad: 0,
-          valorizado: 0,
-        };
-        top.lineas += 1;
-        if (line.cantidad != null) top.cantidad += line.cantidad;
-        top.valorizado = roundMoney(top.valorizado + line.valor);
-        if (!top.descripcion && line.descripcion) top.descripcion = line.descripcion;
-        topMap.set(line.codigo, top);
-      }
-    }
-  }
-
-  const mensual = [...mensualMap.values()]
-    .sort((a, b) => a.mes.localeCompare(b.mes))
-    .map((row) => ({
-      ...row,
-      avanceLineas: avancePct(row.devueltoLineas, row.pendienteLineas),
-      avanceCantidad: avancePct(row.devueltoCantidad, row.pendienteCantidad),
-    }));
-
-  const estadoPorMes: EstadoPorMes[] = mensual.map((row) => {
-    const inner = estadoMesMap.get(row.mes) ?? new Map();
-    const estados = ESTADOS_NORM.map((estadoNorm) => {
-      const found = inner.get(estadoNorm);
-      return {
-        estado: etiquetaEstado(estadoNorm),
-        estadoNorm,
-        lineas: found?.lineas ?? 0,
-      };
-    });
-    return { mes: row.mes, estados };
-  });
-
-  const pendientePorCategoria = [...catMap.values()].sort((a, b) => {
-    const va = a.valorizado ?? -1;
-    const vb = b.valorizado ?? -1;
-    if (vb !== va) return vb - va;
-    return b.lineas - a.lineas;
-  });
-
-  const top10Pendiente = [...topMap.entries()]
-    .map(([codigo, row]) => ({ codigo, ...row }))
-    .sort((a, b) => b.valorizado - a.valorizado)
-    .slice(0, 10);
-
-  return {
-    fechaCorte: now.toISOString(),
-    excluidasVendido,
-    kpis: {
-      avanceLineas: avancePct(cubos.devuelto.lineas, cubos.pendiente.lineas),
-      avanceCantidad: avancePct(
-        cubos.devuelto.cantidad,
-        cubos.pendiente.cantidad
-      ),
-      valorizadoPendiente: cubos.pendiente.valorizado,
-      valorizadoDevuelto: cubos.devuelto.valorizado,
-      valorizadoNoRetornable: cubos.no_retornable.valorizado,
-      lineasPendientes: cubos.pendiente.lineas,
-      otsPendientes: otPendiente.size,
-      antiguedadPromedioPendiente:
-        ageN > 0 ? Math.round((ageSum / ageN) * 10) / 10 : null,
-      cubos,
-      noRetornableDetalle,
-    },
-    mensual,
-    estadoPorMes,
-    pendientePorCategoria,
-    antiguedadPendiente: ANTIGUEDAD_BUCKETS.map((bucket) => ageMap.get(bucket)!),
-    top10Pendiente,
-    calidad: { sinValorizar, sinCategoria, otroEstado },
-  };
-}
-
 export function isCuboInversa(value: string): value is CuboInversa {
   return (CUBOS as readonly string[]).includes(value);
-}
-
-export function isEstadoNorm(value: string): value is EstadoNorm {
-  return parseEstadoNormFiltro(value) != null;
 }
 
 export function parseEstadoNormFiltro(value: string): EstadoNorm | null {
@@ -755,6 +408,7 @@ export function parseEstadoNormFiltro(value: string): EstadoNorm | null {
   if (key === "PENDIENTE") return "PENDIENTE";
   if (key === "CONSUMIBLE" || key === "NO RETORNABLE") return "NO RETORNABLE";
   if (key === "SIN DEVOLUCION" || key === "NO DEVUELTO") return "NO DEVUELTO";
+  if (key === "NO LOCALIZADO") return "NO LOCALIZADO";
   if (key === "OTRO") return "OTRO";
   return null;
 }
@@ -811,4 +465,391 @@ export function parseDetalleSearchParams(
     filtros.grupo = "avance";
   }
   return filtros;
+}
+
+// ===== Rediseño dashboard logística inversa =====
+
+export const INDICADORES_ESTADO = [
+  "ENTREGADO",
+  "NO RETORNABLE",
+  "NO DEVUELTO",
+  "PENDIENTE",
+  "NO LOCALIZADO",
+] as const;
+export type IndicadorEstado = (typeof INDICADORES_ESTADO)[number];
+
+export const ESTADO_OT_BUCKETS = ["ABIERTO", "FACTURADO", "SIN_ESTADO"] as const;
+export type EstadoOtBucket = (typeof ESTADO_OT_BUCKETS)[number];
+
+export const CHATARRA_FILTROS = ["todos", "vendido", "no_vendido"] as const;
+export type ChatarraFiltro = (typeof CHATARRA_FILTROS)[number];
+
+export const ESTADO_OT_FILTROS = ["todos", "ABIERTO", "FACTURADO"] as const;
+export type EstadoOtFiltro = (typeof ESTADO_OT_FILTROS)[number];
+
+export type DashboardInversaFiltros = {
+  mes: string; // "YYYY-MM" | "todos"
+  estadoOt: EstadoOtFiltro;
+  chatarra: ChatarraFiltro;
+};
+
+export type IndicadorResumen = {
+  lineas: number;
+  pct: number | null;
+  valor: number | null;
+};
+
+export type DashboardInversaResponse = {
+  generadoAt: string;
+  filtros: DashboardInversaFiltros;
+  mesAplicado: string;
+  mesesDisponibles: string[];
+  parte1: {
+    avance: { pct: number | null; lineas: number; valor: number | null };
+    indicadores: Record<IndicadorEstado, IndicadorResumen>;
+    otroEstado: { lineas: number; pct: number | null } | null;
+    pendientesPorEstadoOt: Record<EstadoOtBucket, { lineas: number; valor: number | null }>;
+  };
+  parte2: {
+    meses: Array<{
+      mes: string;
+      esActual: boolean;
+      avancePct: number | null;
+      lineas: number;
+      valor: number | null;
+      pendientesYNoLocalizado: {
+        ABIERTO: { valor: number | null };
+        FACTURADO: { valor: number | null };
+        SIN_ESTADO: { valor: number | null };
+        total: { valor: number | null };
+      };
+    }>;
+  };
+  parte3: {
+    resumen: {
+      lineas: number;
+      valor: number | null;
+      porEstadoOt: Record<EstadoOtBucket, { lineas: number; valor: number | null }>;
+    };
+    pendientesPorCategoria: Array<{
+      categoria: string;
+      lineas: number;
+      valor: number | null;
+    }>;
+    top10PorValor: Array<{
+      ot: string | null;
+      estado_ot: EstadoOtBucket;
+      placa: string | null;
+      codigo: string;
+      descripcion: string | null;
+      cantidad: number | null;
+      valor: number;
+    }>;
+  };
+  calidad: {
+    sinCosto: number;
+    sinCategoria: number;
+    otroEstado: number;
+  };
+};
+
+export function estadoOtBucket(
+  estadoOt: string | null | undefined
+): EstadoOtBucket {
+  const v = (estadoOt ?? "").trim().toUpperCase();
+  if (v === "ABIERTO") return "ABIERTO";
+  if (v === "FACTURADO") return "FACTURADO";
+  return "SIN_ESTADO";
+}
+
+export function applyFiltrosDashboard(
+  lines: EnrichedInversaLine[],
+  filtros: DashboardInversaFiltros
+): EnrichedInversaLine[] {
+  return lines.filter((line) => {
+    if (filtros.mes !== "todos" && line.mes !== filtros.mes) return false;
+    if (
+      filtros.estadoOt !== "todos" &&
+      estadoOtBucket(line.estadoOt) !== filtros.estadoOt
+    ) {
+      return false;
+    }
+    if (filtros.chatarra === "vendido" && !line.vendido) return false;
+    if (filtros.chatarra === "no_vendido" && line.vendido) return false;
+    return true;
+  });
+}
+
+export function parseDashboardFiltros(
+  params: URLSearchParams
+): { error: string } | { filtros: DashboardInversaFiltros; mesSolicitado: boolean } {
+  const mes = params.get("mes")?.trim() ?? "";
+  const mesSolicitado = mes !== "";
+  if (mes && mes !== "todos") {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) {
+      return { error: "mes debe ser YYYY-MM o 'todos'." };
+    }
+  }
+  const estadoOt = (params.get("estado_ot")?.trim() || "todos").toUpperCase();
+  if (
+    estadoOt !== "TODOS" &&
+    estadoOt !== "ABIERTO" &&
+    estadoOt !== "FACTURADO"
+  ) {
+    return { error: "estado_ot no válido." };
+  }
+  const chatarra = params.get("chatarra")?.trim() || "todos";
+  if (!(CHATARRA_FILTROS as readonly string[]).includes(chatarra)) {
+    return { error: "chatarra no válido." };
+  }
+  return {
+    mesSolicitado,
+    filtros: {
+      mes: mes === "" ? "todos" : mes,
+      estadoOt: estadoOt === "TODOS" ? "todos" : (estadoOt as EstadoOtFiltro),
+      chatarra: chatarra as ChatarraFiltro,
+    },
+  };
+}
+
+function pctOf(parte: number, total: number): number | null {
+  if (total <= 0) return null;
+  return Math.round((parte / total) * 10000) / 100;
+}
+
+function sumValor(lines: EnrichedInversaLine[]): number | null {
+  let acc = 0;
+  let found = false;
+  for (const line of lines) {
+    if (line.valor == null) continue;
+    acc += line.valor;
+    found = true;
+  }
+  return found ? roundMoney(acc) : null;
+}
+
+function ultimos6Meses(): string[] {
+  const today = todayYmdLima();
+  const [y, m] = today.slice(0, 7).split("-").map(Number);
+  const out: string[] = [];
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(Date.UTC(y, m - 1 - i, 1));
+    out.push(
+      `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`
+    );
+  }
+  return out;
+}
+
+const NUMERADOR_AVANCE = new Set<EstadoNorm>([
+  "ENTREGADO",
+  "NO RETORNABLE",
+  "NO DEVUELTO",
+]);
+
+export function buildDashboardInversa(
+  lines: EnrichedInversaLine[],
+  filtros: DashboardInversaFiltros,
+  mesAutomatico = false
+): DashboardInversaResponse {
+  const mesesDisponibles = [
+    ...new Set(lines.map((line) => line.mes).filter((m): m is string => m != null)),
+  ].sort((a, b) => b.localeCompare(a));
+
+  let filtrosEfectivos = filtros;
+  let mesAplicado = filtros.mes;
+  if (mesAutomatico && filtros.mes === "todos") {
+    const hoy = todayYmdLima().slice(0, 7);
+    mesAplicado = mesesDisponibles.includes(hoy)
+      ? hoy
+      : (mesesDisponibles[0] ?? hoy);
+    filtrosEfectivos = { ...filtros, mes: mesAplicado };
+  }
+
+  const filtradas = applyFiltrosDashboard(lines, filtrosEfectivos);
+  const total = filtradas.length;
+
+  const porIndicador = new Map<IndicadorEstado, EnrichedInversaLine[]>();
+  for (const estado of INDICADORES_ESTADO) porIndicador.set(estado, []);
+  let otroLineas = 0;
+  let sinCosto = 0;
+  let sinCategoria = 0;
+  for (const line of filtradas) {
+    if (line.estadoNorm === "OTRO") otroLineas += 1;
+    else {
+      const bucket = porIndicador.get(line.estadoNorm as IndicadorEstado);
+      if (bucket) bucket.push(line);
+    }
+    if (line.valor == null) sinCosto += 1;
+    if (line.categoria == null) sinCategoria += 1;
+  }
+
+  const indicadores = {} as Record<IndicadorEstado, IndicadorResumen>;
+  let numerador = 0;
+  for (const estado of INDICADORES_ESTADO) {
+    const subset = porIndicador.get(estado)!;
+    numerador += NUMERADOR_AVANCE.has(estado) ? subset.length : 0;
+    indicadores[estado] = {
+      lineas: subset.length,
+      pct: pctOf(subset.length, total),
+      valor: sumValor(subset),
+    };
+  }
+
+  const pendientesPorEstadoOt = Object.fromEntries(
+    ESTADO_OT_BUCKETS.map((bucket) => [bucket, { lineas: 0, valor: null as number | null }])
+  ) as Record<EstadoOtBucket, { lineas: number; valor: number | null }>;
+  const pendienteLineas = porIndicador.get("PENDIENTE")!;
+  const pendientePorBucket = new Map<EstadoOtBucket, EnrichedInversaLine[]>();
+  for (const bucket of ESTADO_OT_BUCKETS) pendientePorBucket.set(bucket, []);
+  for (const line of pendienteLineas) {
+    pendientePorBucket.get(estadoOtBucket(line.estadoOt))!.push(line);
+  }
+  for (const bucket of ESTADO_OT_BUCKETS) {
+    const subset = pendientePorBucket.get(bucket)!;
+    pendientesPorEstadoOt[bucket] = {
+      lineas: subset.length,
+      valor: sumValor(subset),
+    };
+  }
+
+  // Parte 2: últimos 6 meses, sin filtro de mes.
+  const sinMes = applyFiltrosDashboard(lines, { ...filtros, mes: "todos" });
+  const meses = ultimos6Meses();
+  const mesActual = meses[meses.length - 1];
+  const parte2Meses = meses.map((mesKey) => {
+    const delMes = sinMes.filter((line) => line.mes === mesKey);
+    const n = delMes.length;
+    let num = 0;
+    for (const line of delMes) {
+      if (NUMERADOR_AVANCE.has(line.estadoNorm)) num += 1;
+    }
+    const pendienteYNoLoc = delMes.filter(
+      (line) => line.estadoNorm === "PENDIENTE" || line.estadoNorm === "NO LOCALIZADO"
+    );
+    const porBucketValor: Record<EstadoOtBucket, number | null> = {
+      ABIERTO: null,
+      FACTURADO: null,
+      SIN_ESTADO: null,
+    };
+    const acumulado: Record<EstadoOtBucket, number> = {
+      ABIERTO: 0,
+      FACTURADO: 0,
+      SIN_ESTADO: 0,
+    };
+    let totalValor = 0;
+    let hayValor = false;
+    for (const line of pendienteYNoLoc) {
+      if (line.valor == null) continue;
+      const bucket = estadoOtBucket(line.estadoOt);
+      acumulado[bucket] += line.valor;
+      totalValor += line.valor;
+      hayValor = true;
+    }
+    if (hayValor) {
+      for (const bucket of ESTADO_OT_BUCKETS) {
+        porBucketValor[bucket] = roundMoney(acumulado[bucket]);
+      }
+    }
+    return {
+      mes: mesKey,
+      esActual: mesKey === mesActual,
+      avancePct: pctOf(num, n),
+      lineas: n,
+      valor: sumValor(delMes),
+      pendientesYNoLocalizado: {
+        ABIERTO: { valor: porBucketValor.ABIERTO },
+        FACTURADO: { valor: porBucketValor.FACTURADO },
+        SIN_ESTADO: { valor: porBucketValor.SIN_ESTADO },
+        total: { valor: hayValor ? roundMoney(totalValor) : null },
+      },
+    };
+  });
+
+  // Parte 3: ignora los 3 filtros; solo líneas PENDIENTE.
+  const pendientesGlobal = lines.filter((line) => line.estadoNorm === "PENDIENTE");
+  const catMap = new Map<string, { categoria: string; lineas: number; valor: number | null }>();
+  for (const line of pendientesGlobal) {
+    const categoria = line.categoria ?? SIN_CATEGORIA;
+    const row = catMap.get(categoria) ?? { categoria, lineas: 0, valor: null };
+    row.lineas += 1;
+    if (line.valor != null) {
+      row.valor = roundMoney((row.valor ?? 0) + line.valor);
+    }
+    catMap.set(categoria, row);
+  }
+  const pendientesPorCategoria = [...catMap.values()].sort((a, b) => {
+    const va = a.valor ?? -1;
+    const vb = b.valor ?? -1;
+    if (vb !== va) return vb - va;
+    return b.lineas - a.lineas;
+  });
+
+  const top10PorValor = pendientesGlobal
+    .filter((line) => line.valor != null)
+    .sort((a, b) => (b.valor ?? 0) - (a.valor ?? 0))
+    .slice(0, 10)
+    .map((line) => ({
+      ot: line.otNumero,
+      estado_ot: estadoOtBucket(line.estadoOt),
+      placa: line.placa,
+      codigo: line.codigo,
+      descripcion: line.descripcion,
+      cantidad: line.cantidad,
+      valor: line.valor!,
+    }));
+
+  const resumenPorEstadoOt = Object.fromEntries(
+    ESTADO_OT_BUCKETS.map((bucket) => [
+      bucket,
+      { lineas: 0, valor: null as number | null },
+    ])
+  ) as Record<EstadoOtBucket, { lineas: number; valor: number | null }>;
+  const pendientesPorBucketResumen = new Map<
+    EstadoOtBucket,
+    EnrichedInversaLine[]
+  >();
+  for (const bucket of ESTADO_OT_BUCKETS) {
+    pendientesPorBucketResumen.set(bucket, []);
+  }
+  for (const line of pendientesGlobal) {
+    pendientesPorBucketResumen
+      .get(estadoOtBucket(line.estadoOt))!
+      .push(line);
+  }
+  for (const bucket of ESTADO_OT_BUCKETS) {
+    const subset = pendientesPorBucketResumen.get(bucket)!;
+    resumenPorEstadoOt[bucket] = {
+      lineas: subset.length,
+      valor: sumValor(subset),
+    };
+  }
+
+  return {
+    generadoAt: new Date().toISOString(),
+    filtros,
+    mesAplicado,
+    mesesDisponibles,
+    parte1: {
+      avance: { pct: pctOf(numerador, total), lineas: total, valor: sumValor(filtradas) },
+      indicadores,
+      otroEstado: otroLineas > 0 ? { lineas: otroLineas, pct: pctOf(otroLineas, total) } : null,
+      pendientesPorEstadoOt,
+    },
+    parte2: { meses: parte2Meses },
+    parte3: {
+      resumen: {
+        lineas: pendientesGlobal.length,
+        valor: sumValor(pendientesGlobal),
+        porEstadoOt: resumenPorEstadoOt,
+      },
+      pendientesPorCategoria,
+      top10PorValor,
+    },
+    calidad: {
+      sinCosto,
+      sinCategoria,
+      otroEstado: otroLineas,
+    },
+  };
 }

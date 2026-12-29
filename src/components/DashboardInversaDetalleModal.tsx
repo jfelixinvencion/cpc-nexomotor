@@ -5,8 +5,6 @@ import { Loader2, Search, X } from "lucide-react";
 import * as XLSX from "xlsx";
 import {
   SIN_CATEGORIA,
-  SIN_VALORIZAR,
-  VALOR_SIN_IGV_LABEL,
   type InversaDetalleRow,
 } from "@/lib/dashboard-inversa";
 
@@ -82,8 +80,7 @@ export default function DashboardInversaDetalleModal({
         Descripción: row.descripcion ?? "",
         Cantidad: row.cantidad ?? "",
         "Fecha entrega": formatFecha(row.fechaEntrega),
-        [`Valorizado (${VALOR_SIN_IGV_LABEL})`]:
-          row.valorizado == null ? SIN_VALORIZAR : row.valorizado,
+        Valorizado: row.valorizado == null ? "Sin valorizar" : row.valorizado,
         Categoría: row.categoria ?? SIN_CATEGORIA,
         Estado: row.estado,
       };
@@ -175,7 +172,7 @@ export default function DashboardInversaDetalleModal({
                   <th className="px-3 py-2">Descripción</th>
                   <th className="px-3 py-2 text-right">Cantidad</th>
                   <th className="px-3 py-2">Fecha entrega</th>
-                  <th className="px-3 py-2 text-right">{VALOR_SIN_IGV_LABEL}</th>
+                  <th className="px-3 py-2 text-right">Valorizado</th>
                   <th className="px-3 py-2">Categoría</th>
                   <th className="px-3 py-2">Estado</th>
                   {showMotivo ? <th className="px-3 py-2">Motivo</th> : null}
@@ -210,7 +207,7 @@ export default function DashboardInversaDetalleModal({
                       </td>
                       <td className="px-3 py-1.5 text-right font-medium">
                         {row.valorizado == null
-                          ? SIN_VALORIZAR
+                          ? "Sin valorizar"
                           : formatSoles(row.valorizado)}
                       </td>
                       <td className="px-3 py-1.5">
