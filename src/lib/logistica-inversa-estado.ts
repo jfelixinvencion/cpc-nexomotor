@@ -5,9 +5,10 @@
  */
 
 export const ESTADO_REPUESTO_CANONICOS = [
-  "AVERIADO",
+  "ENTREGADO",
   "NO RETORNABLE",
   "NO DEVUELTO",
+  "NO LOCALIZADO",
 ] as const;
 
 export type EstadoRepuestoCanonico =
@@ -15,18 +16,21 @@ export type EstadoRepuestoCanonico =
 
 /** Alias normalizado (trim + mayúsculas + sin tildes) → valor canónico a persistir. */
 const ESTADO_REPUESTO_ALIAS: Record<string, EstadoRepuestoCanonico> = {
-  AVERIADO: "AVERIADO",
+  ENTREGADO: "ENTREGADO",
+  AVERIADO: "ENTREGADO",
   CONSUMIBLE: "NO RETORNABLE",
   "NO RETORNABLE": "NO RETORNABLE",
   "SIN DEVOLUCION": "NO DEVUELTO",
   "NO DEVUELTO": "NO DEVUELTO",
+  "NO LOCALIZADO": "NO LOCALIZADO",
 };
 
 export const ESTADO_REPUESTO_DISPLAY: Record<EstadoRepuestoCanonico, string> =
   {
-    AVERIADO: "Averiado",
-    "NO RETORNABLE": "No retornable",
-    "NO DEVUELTO": "No devuelto",
+    ENTREGADO: "ENTREGADO",
+    "NO RETORNABLE": "NO RETORNABLE",
+    "NO DEVUELTO": "NO DEVUELTO",
+    "NO LOCALIZADO": "NO LOCALIZADO",
   };
 
 export const ESTADO_REPUESTO_FORM_OPTIONS = ESTADO_REPUESTO_CANONICOS.map(
@@ -56,7 +60,7 @@ export function estadoRepuestoParaGuardar(value: unknown): string | null {
   if (value == null) return null;
   const trimmed = String(value).trim();
   if (trimmed === "") return null;
-  return canonicalizeEstadoRepuesto(trimmed) ?? trimmed;
+  return canonicalizeEstadoRepuesto(trimmed) ?? trimmed.toUpperCase();
 }
 
 export function displayEstadoRepuesto(value: unknown): string {

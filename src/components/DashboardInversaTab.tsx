@@ -51,7 +51,7 @@ const COLORS = {
 };
 
 const ESTADO_COLORS: Record<EstadoNorm, string> = {
-  AVERIADO: COLORS.averiado,
+  ENTREGADO: COLORS.averiado,
   PENDIENTE: COLORS.pendienteEstado,
   "NO RETORNABLE": COLORS.consumible,
   "NO DEVUELTO": COLORS.sinDevolucion,
@@ -572,7 +572,7 @@ export default function DashboardInversaTab() {
                       labels: data.estadoPorMes.map((row) => formatMes(row.mes)),
                       datasets: (
                         [
-                          "AVERIADO",
+                          "ENTREGADO",
                           "PENDIENTE",
                           "NO RETORNABLE",
                           "NO DEVUELTO",
@@ -609,7 +609,7 @@ export default function DashboardInversaTab() {
                         if (!el) return;
                         const row = data.estadoPorMes[el.index];
                         const estados: EstadoNorm[] = [
-                          "AVERIADO",
+                          "ENTREGADO",
                           "PENDIENTE",
                           "NO RETORNABLE",
                           "NO DEVUELTO",
