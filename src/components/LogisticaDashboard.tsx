@@ -599,6 +599,8 @@ export default function LogisticaDashboard() {
   const canCertify = puede("logistica", "inversa", "certificar");
   const canEliminarInversa =
     authSource === "real" && puede("logistica", "inversa", "eliminar");
+  const canSelectInversa =
+    canEliminarInversa || canCertify || canEditarInversa;
 
   useEffect(() => {
     if (tab === "inversa" && !canVerInversa) setTab("control-ot");
@@ -644,6 +646,13 @@ export default function LogisticaDashboard() {
     type: "success" | "error";
     text: string;
   } | null>(null);
+  const [inversaEstadoModal, setInversaEstadoModal] = useState<
+    "certificar" | "vender" | null
+  >(null);
+  const [inversaEstadoSaving, setInversaEstadoSaving] = useState(false);
+  const [inversaEstadoError, setInversaEstadoError] = useState<string | null>(
+    null
+  );
   const inversaSelectAllRef = useRef<HTMLInputElement | null>(null);
   const [inversaSubTab, setInversaSubTab] = useState<InversaSubTab>("historial");
   const [gestionEstadoFiltros, setGestionEstadoFiltros] = useState<
@@ -1171,6 +1180,107 @@ export default function LogisticaDashboard() {
     setInversaSelectedIds(
       new Set(filteredInversa.map((row) => row.id).filter(Boolean))
     );
+  }
+
+  function closeInversaEstadoModal() {
+    if (inversaEstadoSaving) return;
+    setInversaEstadoModal(null);
+    setInversaEstadoError(null);
+  }
+
+  async function handleConfirmEstadoMasivo() {
+    const accion = inversaEstadoModal;
+    if (!accion || inversaEstadoSaving) return;
+    if (accion === "certificar" ? !canCertify : !canEditarInversa) return;
+    const ids = Array.from(inversaSelectedIds);
+    if (ids.length === 0) return;
+
+    setInversaEstadoSaving(true);
+    setInversaEstadoError(null);
+
+    try {
+      const updatedIds: string[] = [];
+      const skippedIds: string[] = [];
+      for (let i = 0; i < ids.length; i += INVERSA_DELETE_MAX) {
+        const res = await fetch("/api/logistica/inversa/historial/estado", {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ids: ids.slice(i, i + INVERSA_DELETE_MAX),
+            accion,
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          updatedIds?: unknown;
+          skippedIds?: unknown;
+        };
+
+        if (res.status === 401 || res.status === 403) {
+          throw new Error(
+            json.error ||
+              "No autorizado para cambiar el estado de registros de Historial."
+          );
+        }
+        if (!res.ok && res.status !== 207) {
+          throw new Error(json.error || `Error HTTP ${res.status}`);
+        }
+
+        if (Array.isArray(json.updatedIds)) {
+          updatedIds.push(
+            ...json.updatedIds.filter(
+              (id): id is string => typeof id === "string"
+            )
+          );
+        }
+        if (Array.isArray(json.skippedIds)) {
+          skippedIds.push(
+            ...json.skippedIds.filter(
+              (id): id is string => typeof id === "string"
+            )
+          );
+        }
+      }
+
+      const now = new Date().toISOString();
+      const updatedSet = new Set(updatedIds);
+      setInversaItems((prev) =>
+        prev.map((row) =>
+          updatedSet.has(row.id)
+            ? {
+                ...row,
+                ...(accion === "certificar"
+                  ? { certificado_at: now }
+                  : { vendido_chatarrero_at: now }),
+              }
+            : row
+        )
+      );
+      setInversaSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of updatedSet) next.delete(id);
+        return next;
+      });
+      setInversaEstadoModal(null);
+      showInversaSaveToast(
+        accion === "certificar"
+          ? "Certificado"
+          : "Vendido al chatarrero"
+      );
+      await fetchInversa();
+    } catch (err) {
+      setInversaEstadoError(
+        err instanceof Error
+          ? err.message
+          : "Error al actualizar el estado."
+      );
+    } finally {
+      setInversaEstadoSaving(false);
+    }
   }
 
   function closeInversaDeleteModal() {
@@ -1800,6 +1910,33 @@ export default function LogisticaDashboard() {
     inversaLoadedFilteredIds.length > 0 &&
     inversaSelectedInViewCount === inversaLoadedFilteredIds.length;
 
+  const inversaEstadoPreview = useMemo(() => {
+    if (!inversaEstadoModal) return null;
+    let elegibles = 0;
+    let omitidosEstado = 0;
+    let omitidosSinFecha = 0;
+    for (const item of inversaSelectedItems) {
+      const cert = Boolean(item.certificado_at?.trim());
+      const vend = Boolean(item.vendido_chatarrero_at?.trim());
+      const fec = formatFechaEntrega(item.fecha_registro_retorno) !== "-";
+      if (inversaEstadoModal === "certificar") {
+        if (vend || cert) omitidosEstado++;
+        else if (!fec) omitidosSinFecha++;
+        else elegibles++;
+      } else if (cert && !vend) {
+        elegibles++;
+      } else {
+        omitidosEstado++;
+      }
+    }
+    return {
+      elegibles,
+      omitidos: omitidosEstado + omitidosSinFecha,
+      omitidosEstado,
+      omitidosSinFecha,
+    };
+  }, [inversaEstadoModal, inversaSelectedItems]);
+
   useEffect(() => {
     const el = inversaSelectAllRef.current;
     if (!el) return;
@@ -1886,7 +2023,7 @@ export default function LogisticaDashboard() {
       ? "relative flex flex-1 items-center justify-center gap-2 bg-surface px-3 py-2.5 text-sm font-semibold text-accent sm:px-5"
       : "relative flex flex-1 items-center justify-center gap-2 bg-transparent px-3 py-2.5 text-sm font-medium text-slate-500 transition hover:bg-white/60 hover:text-slate-700 sm:px-5";
 
-  const inversaColSpan = canEliminarInversa ? 12 : 11;
+  const inversaColSpan = canSelectInversa ? 12 : 11;
   const inversaPaddingTop = inversaVirtualItems[0]?.start ?? 0;
   const inversaPaddingBottom =
     inversaVirtualizer.getTotalSize() -
@@ -2369,6 +2506,36 @@ export default function LogisticaDashboard() {
             </div>
 
             <div className="flex shrink-0 flex-col items-stretch gap-1 sm:flex-row sm:items-center sm:justify-end lg:pb-0.5">
+              {canSelectInversa && inversaSelectedIds.size > 0 && canCertify ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setInversaEstadoError(null);
+                  setInversaEstadoModal("certificar");
+                }}
+                disabled={inversaEstadoSaving}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 shadow-sm transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
+                Marcar como Certificado
+                {` (${inversaSelectedIds.size})`}
+              </button>
+              ) : null}
+              {canSelectInversa && inversaSelectedIds.size > 0 && canEditarInversa ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setInversaEstadoError(null);
+                  setInversaEstadoModal("vender");
+                }}
+                disabled={inversaEstadoSaving}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-green-800/30 bg-green-50 px-2.5 py-1.5 text-xs font-medium text-green-800 shadow-sm transition hover:bg-green-100 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Recycle className="h-3.5 w-3.5" aria-hidden />
+                Marcar como Vendido a Chatarra
+                {` (${inversaSelectedIds.size})`}
+              </button>
+              ) : null}
               {canEliminarInversa ? (
               <button
                 type="button"
@@ -2555,7 +2722,7 @@ export default function LogisticaDashboard() {
               <table className="w-full table-fixed divide-y divide-border text-left text-xs">
                 <thead className="sticky top-0 z-10 bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                   <tr>
-                    {canEliminarInversa ? (
+                    {canSelectInversa ? (
                     <th className="w-8 px-1.5 py-2">
                       <input
                         ref={inversaSelectAllRef}
@@ -2650,7 +2817,7 @@ export default function LogisticaDashboard() {
                             isSelling={sellingId === rowId}
                             canEditar={canEditarInversa}
                             canCertify={canCertify}
-                            canEliminar={canEliminarInversa}
+                            canSelect={canSelectInversa}
                             selected={inversaSelectedIds.has(rowId)}
                             onToggleSelect={(checked) =>
                               toggleInversaSelected(rowId, checked)
@@ -2702,7 +2869,7 @@ export default function LogisticaDashboard() {
                 {filteredInversa.length} de {inversaItems.length} registro
                 {inversaItems.length === 1 ? "" : "s"}
                 {inversaHasMore ? " · hay más en servidor" : ""}
-                {canEliminarInversa ? (
+                {canSelectInversa ? (
                   <span className="ml-2">
                     · {inversaSelectedIds.size} seleccionada
                     {inversaSelectedIds.size === 1 ? "" : "s"}
@@ -2859,6 +3026,73 @@ export default function LogisticaDashboard() {
                     </>
                   ) : (
                     "Sí, eliminar"
+                  )}
+                </button>
+              </div>
+            </DialogShell>
+          ) : null}
+
+          {inversaEstadoModal &&
+          inversaEstadoPreview &&
+          (inversaEstadoModal === "certificar" ? canCertify : canEditarInversa) ? (
+            <DialogShell
+              title={
+                inversaEstadoModal === "certificar"
+                  ? "Marcar como Certificado"
+                  : "Marcar como Vendido a Chatarra"
+              }
+              onClose={closeInversaEstadoModal}
+            >
+              <p className="text-sm text-slate-700">
+                Se actualizarán{" "}
+                <strong>{inversaEstadoPreview.elegibles}</strong> de las{" "}
+                {inversaSelectedItems.length} filas seleccionadas.
+              </p>
+              {inversaEstadoPreview.omitidos > 0 ? (
+                <p className="mt-2 text-xs text-slate-500">
+                  Se omitirán {inversaEstadoPreview.omitidos} fila
+                  {inversaEstadoPreview.omitidos === 1 ? "" : "s"}:
+                  {inversaEstadoPreview.omitidosEstado > 0
+                    ? ` ${inversaEstadoPreview.omitidosEstado} no está${
+                        inversaEstadoPreview.omitidosEstado === 1 ? "" : "n"
+                      } en el estado previo requerido.`
+                    : ""}
+                  {inversaEstadoModal === "certificar" &&
+                  inversaEstadoPreview.omitidosSinFecha > 0
+                    ? ` ${inversaEstadoPreview.omitidosSinFecha} sin fecha de retorno.`
+                    : ""}
+                </p>
+              ) : null}
+              {inversaEstadoError ? (
+                <p className="mt-3 text-xs text-red-600">
+                  {inversaEstadoError}
+                </p>
+              ) : null}
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closeInversaEstadoModal}
+                  disabled={inversaEstadoSaving}
+                  className="rounded-lg border border-border bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmEstadoMasivo()}
+                  disabled={
+                    inversaEstadoSaving ||
+                    inversaEstadoPreview.elegibles === 0
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {inversaEstadoSaving ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                      Aplicando...
+                    </>
+                  ) : (
+                    "Sí, aplicar"
                   )}
                 </button>
               </div>
@@ -3035,7 +3269,7 @@ function FragmentRow({
   isSelling,
   canEditar,
   canCertify,
-  canEliminar,
+  canSelect,
   selected,
   onToggleSelect,
   onStartEdit,
@@ -3050,7 +3284,7 @@ function FragmentRow({
   isSelling: boolean;
   canEditar: boolean;
   canCertify: boolean;
-  canEliminar: boolean;
+  canSelect: boolean;
   selected: boolean;
   onToggleSelect: (checked: boolean) => void;
   onStartEdit: () => void;
@@ -3071,7 +3305,7 @@ function FragmentRow({
             : "transition hover:bg-accent/5"
         }
       >
-        {canEliminar ? (
+        {canSelect ? (
         <td className="w-8 px-1.5 py-2">
           <input
             type="checkbox"
